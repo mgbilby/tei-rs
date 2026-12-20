@@ -1,2 +1,14 @@
 /target
 /tests/tei/schematron-expected.tsv.tmp
+
+# Fetch-only files (see the licences.tsv files and schemas/manifest.json):
+# never commit these; fetch-samples.sh and schemas sync provide them locally.
+/tests/tei/docs/hmt/VenetusA-Iliad-01.xml
+/tests/tei/docs/hmt/VenetusA-Scholia-01.xml
+/schemas/dracor.org/
+/schemas/epidoc.stoa.org/schema/9.7/
+/schemas/epidoc.stoa.org/schema/latest/
+/schemas/tei-c.org/
+/schemas/vault.tei-c.org/
+
+

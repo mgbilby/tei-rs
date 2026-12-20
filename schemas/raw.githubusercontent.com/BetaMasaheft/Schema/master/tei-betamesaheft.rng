@@ -5,7 +5,7 @@
          xmlns:xlink="http://www.w3.org/1999/xlink"
          datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes"
          ns="http://www.tei-c.org/ns/1.0"><!--
-Schema generated from ODD source 2026-09-04T14:51:03Z. . 
+Schema generated from ODD source 2026-11-20T13:08:04Z. . 
 TEI Edition: Version 3.5.0. Last updated on 29th January 2019, revision 3c0c64ec4 
 TEI Edition Location: https://www.tei-c.org/Vault/P5/3.5.0/ 
   
@@ -7390,7 +7390,7 @@ Suggested values include: 1] generalEditor</a:documentation>
                <value>EDS</value>
                <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Eliana Dal Sasso</a:documentation>
                <value>ESh</value>
-               <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Elizaveta Shvarts</a:documentation>
+               <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Eliza Shvarts</a:documentation>
                <value>EF</value>
                <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Éloi Ficquet</a:documentation>
                <value>ES</value>
@@ -10162,7 +10162,7 @@ Suggested values include: 1] sent; 2] received; 3] transmitted; 4] redirected; 5
                <value>EDS</value>
                <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Eliana Dal Sasso</a:documentation>
                <value>ESh</value>
-               <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Elizaveta Shvarts</a:documentation>
+               <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Eliza Shvarts</a:documentation>
                <value>EF</value>
                <a:documentation xmlns:a="http://relaxng.org/ns/compatibility/annotations/1.0">Éloi Ficquet</a:documentation>
                <value>ES</value>

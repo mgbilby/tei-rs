@@ -318,6 +318,108 @@ pub fn declared_schemas(xml: &str) -> Vec<String> {
     hrefs
 }
 
+/// The ISO Schematron namespace, as `xml-model` declarations name it in
+/// `schematypens`.
+#[cfg(feature = "schematron")]
+const SCHEMATRON_NS: &str = "http://purl.oclc.org/dsdl/schematron";
+
+/// The hrefs of all `<?xml-model?>` processing instructions in `xml` that
+/// declare an ISO Schematron schema, in document order: `schematypens` the
+/// Schematron namespace, or absent with an href ending in `.sch`.
+///
+/// ```
+/// let xml = r#"<?xml version="1.0"?>
+/// <?xml-model href="https://example.org/tei.rng"
+///     schematypens="http://relaxng.org/ns/structure/1.0"?>
+/// <?xml-model href="https://example.org/tei.sch"
+///     schematypens="http://purl.oclc.org/dsdl/schematron"?>
+/// <TEI xmlns="http://www.tei-c.org/ns/1.0"/>"#;
+/// assert_eq!(
+///     teixml::store::declared_schematrons(xml),
+///     ["https://example.org/tei.sch"]
+/// );
+/// ```
+#[cfg(feature = "schematron")]
+pub fn declared_schematrons(xml: &str) -> Vec<String> {
+    let mut hrefs = Vec::new();
+    // Only the prolog (before the root element's start tag) declares schemas.
+    let root = xml
+        .match_indices('<')
+        .map(|(index, _)| index)
+        .find(|&index| !matches!(xml.as_bytes().get(index + 1), Some(b'?' | b'!')))
+        .unwrap_or(xml.len());
+    let mut rest = &xml[..root];
+    while let Some(start) = rest.find("<?xml-model") {
+        let after = &rest[start + "<?xml-model".len()..];
+        let Some(end) = after.find("?>") else { break };
+        let attributes = pseudo_attributes(&after[..end]);
+        let get = |name: &str| {
+            attributes
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        if let Some(href) = get("href") {
+            let schematron = match get("schematypens") {
+                Some(ns) => ns == SCHEMATRON_NS,
+                None => href.ends_with(".sch"),
+            };
+            if schematron {
+                hrefs.push(href.to_owned());
+            }
+        }
+        rest = &after[end..];
+    }
+    hrefs
+}
+
+/// The Schematron schema a document declares, as a file path: a local file
+/// when the declaration's href resolves to one beside the document, else
+/// the stored copy of the `http(s)` URL. `Ok(None)` when the document
+/// declares no Schematron schema.
+///
+/// ```
+/// # use teixml::SchemaStore;
+/// # let dir = std::env::temp_dir().join("teixml-store-doc-sch");
+/// # std::fs::create_dir_all(&dir)?;
+/// # std::fs::write(dir.join("manifest.json"), r#"{"schemas": []}"#)?;
+/// # let store = SchemaStore::open(&dir)?;
+/// let xml = r#"<?xml version="1.0"?>
+/// <?xml-model href="https://example.org/rules.sch"
+///     schematypens="http://purl.oclc.org/dsdl/schematron"?>
+/// <TEI xmlns="http://www.tei-c.org/ns/1.0"/>"#;
+/// let error = teixml::store::schematron_for_document(
+///     xml,
+///     std::path::Path::new("doc.xml"),
+///     &store,
+/// )
+/// .unwrap_err();
+/// assert!(error.to_string().contains("schemas add"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(feature = "schematron")]
+pub fn schematron_for_document(
+    xml: &str,
+    document: &Path,
+    store: &SchemaStore,
+) -> Result<Option<PathBuf>, Error> {
+    let hrefs = declared_schematrons(xml);
+    let Some(href) = hrefs.first() else {
+        return Ok(None);
+    };
+    if !href.contains("://") {
+        let local = document.parent().unwrap_or(Path::new("")).join(href);
+        if local.is_file() {
+            return Ok(Some(local));
+        }
+    }
+    store
+        .resolve(href)
+        .map(Some)
+        .ok_or_else(|| Error::Store(format!("Schematron schema {}", store.missing(href))))
+}
+
+
 /// Parses `name="value"` / `name='value'` pairs from a processing
 /// instruction's content.
 fn pseudo_attributes(text: &str) -> Vec<(String, String)> {

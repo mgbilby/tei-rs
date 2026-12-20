@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Writes benchmark results from scripts/bench-table.sh into BENCHMARKS.md and
-README.md: each table with a median row, a line saying where and when it was measured, and the
-sentences that quote its figures. Only the text between these markers
-changes:
+"""Writes benchmark results from scripts/bench-table.sh into BENCHMARKS.md:
+each table with a median row, a line saying where and when it was measured,
+and the sentences that quote its figures. Only the text between these
+markers changes:
 
   BENCHMARKS.md  <!-- bench:relaxng --> ... <!-- /bench:relaxng -->
                  <!-- bench:schematron --> ... <!-- /bench:schematron -->
-  README.md      <!-- bench:readme --> ... <!-- /bench:readme -->
 
 Usage: scripts/bench-docs.py --info TEXT --relaxng TABLE.md [--schematron TABLE.md]
        scripts/bench-docs.py --refresh
@@ -16,8 +15,7 @@ Each table ends with a median row: the median of the Jing, tei-rs and
 speed-up columns over all samples, each column on its own (the speed-up
 median is not the ratio of the time medians). With an even number of samples
 it is the mean of the middle two.
-A table file holds a Markdown table as bench-table.sh prints it. The README
-line is only rewritten when both tables are given.
+A table file holds a Markdown table as bench-table.sh prints it.
 """
 import argparse
 import os
@@ -164,21 +162,6 @@ def main():
     table, rows = parse(args.schematron)
     summary = wrap(schematron_summary(rows, relaxng_rows))
     replace_block(benchmarks, "schematron", f"{info}\n\n{table}\n\n{summary}")
-
-    def span(speeds):
-        return f"{speeds[-1][0]:.0f}–{speeds[0][0]:.0f}×"
-
-    plain, rules = speed_ups(relaxng_rows), speed_ups(rows)
-    if plain[-1][0] < 1 or rules[-1][0] < 1:
-        return  # the README's claim would need rewording; leave it to a person
-    median = statistics.median(speed for speed, _ in plain)
-    replace_block(
-        os.path.join(ROOT, "README.md"),
-        "readme",
-        f"- {span(plain)} faster than Jing end-to-end on every sample ({median:.0f}× at the\n"
-        f"  median), and {span(rules)} faster than Jing with SchXslt when checking\n"
-        "  Schematron too; see [BENCHMARKS.md](BENCHMARKS.md).",
-    )
 
 
 if __name__ == "__main__":

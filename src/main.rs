@@ -9,7 +9,8 @@ use teixml::{Schema, SchemaStore};
 
 const USAGE: &str = "\
 Usage:
-  tei-rs validate [--schema FILE] [--schemas DIR] [--no-schematron] <DOCUMENT.xml>...
+  tei-rs validate [--schema FILE] [--schematron FILE]... [--expect PATTERN=SCHEMA]...
+                  [--max N] [--schemas DIR] [--no-schematron] <DOCUMENT.xml>...
   tei-rs schemas list  [--schemas DIR]
   tei-rs schemas check [--schemas DIR] [FILTER]
   tei-rs schemas sync  [--schemas DIR] [FILTER]
@@ -26,12 +27,33 @@ validate   Validates documents against a RELAX NG schema (.rng or .rnc) and
            and skipped. Without --schema, each document is validated against
            the schema it declares in <?xml-model?>, taken from the local
            schema store, so no network access is needed. Each schema is
-           compiled once per run.
+           compiled once per run. A document may also declare an ISO
+           Schematron schema in <?xml-model?> with the Schematron
+           schematypens; it is checked from its file or the store too,
+           like --schematron, unless --no-schematron.
            Schematron rules may read other XML documents with doc() and
            document(), but only files under the schema's directory, the
            document's directory or the schema store; documents they name by
            an http(s) URL are read from the store (add them with `schemas
            add URL`, as a warning says), never from the network.
+  --expect PATTERN=SCHEMA
+           Validates every document whose path contains PATTERN against
+           SCHEMA instead of its declared schema. --expect is checked before
+           the document's own <?xml-model?>; --schema overrides both. Repeat
+           the option to map several classes in one run (for example
+           --expect sources/=tei-epidoc.rng for a directory of volume
+           renderings and --expect data/=tei-pta.rng for the editions).
+  --schematron FILE
+           Checks a standalone ISO Schematron schema (.sch), such as the
+           Patristic Text Archive's tei-pta.sch or a project's own rules,
+           in addition to the schema's embedded rules. Repeatable; each
+           .sch is compiled once per run and applied to every document.
+           Rules it reads with doc() may read files under the .sch's own
+           directory. An unsupported queryBinding is an error.
+           --no-schematron turns this off too.
+  --max N  Print at most N diagnostics per document, then one summary line
+           `file: ... and M more (N+M problems; E errors, W warnings, I info)`.
+           Without --max, every diagnostic is printed.
   --no-schematron  Check RELAX NG only.
 
 schemas    Manages the local schema store.
@@ -67,6 +89,9 @@ fn main() -> ExitCode {
 #[derive(Default)]
 struct Options {
     schema: Option<PathBuf>,
+    schematron: Vec<PathBuf>,
+    expect: Vec<(String, PathBuf)>,
+    max: Option<usize>,
     store: Option<PathBuf>,
     aliases: Vec<String>,
     mirrors: Vec<String>,
@@ -85,6 +110,35 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         };
         match arg.as_str() {
             "-s" | "--schema" => options.schema = Some(value("--schema")?.into()),
+            "-S" | "--schematron" => {
+                #[cfg(not(feature = "schematron"))]
+                {
+                    return Err(
+                        "--schematron needs the `schematron` feature; \
+                         this build was made with default-features = false"
+                            .into(),
+                    );
+                }
+                #[cfg(feature = "schematron")]
+                options.schematron.push(value("--schematron")?.into());
+            }
+            "--expect" => {
+                let spec = value("--expect")?;
+                let Some((pattern, schema)) = spec.split_once('=') else {
+                    return Err("--expect needs PATTERN=SCHEMA".into());
+                };
+                if pattern.is_empty() || schema.is_empty() {
+                    return Err("--expect needs PATTERN=SCHEMA".into());
+                }
+                options.expect.push((pattern.to_owned(), schema.into()));
+            }
+            "--max" => {
+                let spec = value("--max")?;
+                options.max = Some(
+                    spec.parse()
+                        .map_err(|_| format!("--max needs a number, not `{spec}`"))?,
+                );
+            }
             "--schemas" => options.store = Some(value("--schemas")?.into()),
             "--alias" => options.aliases.push(value("--alias")?),
             "--mirror" => options.mirrors.push(value("--mirror")?),
@@ -151,6 +205,10 @@ fn validate(options: &Options) -> ExitCode {
     };
 
     let mut compiled: HashMap<PathBuf, Result<Schema, String>> = HashMap::new();
+    // Standalone Schematron schemas the documents declare, compiled once.
+    #[cfg(feature = "schematron")]
+    let mut declared_rules: HashMap<PathBuf, Result<teixml::StandaloneSchematron, String>> =
+        HashMap::new();
     let mut status = 0;
     for document in &options.positional {
         let document = Path::new(document);
@@ -164,18 +222,31 @@ fn validate(options: &Options) -> ExitCode {
         };
         let schema_path = match &options.schema {
             Some(path) => path.clone(),
-            None => match teixml::store::schema_for_document(&xml, document, &store) {
-                Ok(path) => path,
-                Err(error) => {
-                    eprintln!("{}: {error}", document.display());
-                    status = 2;
-                    continue;
-                }
+            None => match options
+                .expect
+                .iter()
+                .find(|(pattern, _)| document.to_string_lossy().contains(pattern))
+            {
+                // The first matching --expect pattern wins, in the order given.
+                Some((_, schema)) => schema.clone(),
+                None => match teixml::store::schema_for_document(&xml, document, &store) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        eprintln!("{}: {error}", document.display());
+                        status = 2;
+                        continue;
+                    }
+                },
             },
         };
         let schema = compiled
             .entry(schema_path.clone())
-            .or_insert_with(|| load_schema(&schema_path, !options.no_schematron, &store));
+            .or_insert_with(|| load_schema(
+                    &schema_path,
+                    !options.no_schematron,
+                    &store,
+                    &options.schematron,
+                ));
         let schema = match schema {
             Ok(schema) => schema,
             Err(error) => {
@@ -188,7 +259,10 @@ fn validate(options: &Options) -> ExitCode {
             Ok(diagnostics) => {
                 // Buffered: a document can have tens of thousands of errors.
                 let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-                for diagnostic in &diagnostics {
+                let shown = options
+                    .max
+                    .map_or(diagnostics.len(), |max| diagnostics.len().min(max));
+                for diagnostic in &diagnostics[..shown] {
                     let _ = write!(out, "{}:", document.display());
                     if let Some(position) = diagnostic.position {
                         let _ = write!(out, "{position}:");
@@ -198,6 +272,14 @@ fn validate(options: &Options) -> ExitCode {
                         let _ = write!(out, " (in {})", diagnostic.path);
                     }
                     let _ = writeln!(out);
+                }
+                if shown < diagnostics.len() {
+                    let _ = writeln!(
+                        out,
+                        "{}: {}",
+                        document.display(),
+                        summary_line(&diagnostics, shown)
+                    );
                 }
                 let _ = out.flush();
                 if diagnostics.iter().any(|diagnostic| diagnostic.is_error()) {
@@ -209,6 +291,97 @@ fn validate(options: &Options) -> ExitCode {
                 status = 2;
             }
         }
+        // The Schematron schema the document declares, if any, checked
+        // like --schematron. A declaration the store can't give is a
+        // warning, not a failure to validate.
+        #[cfg(feature = "schematron")]
+        if !options.no_schematron {
+            match teixml::store::schematron_for_document(&xml, document, &store) {
+                Ok(Some(rules_path)) => {
+                    let rules = declared_rules.entry(rules_path.clone()).or_insert_with(|| {
+                        match teixml::StandaloneSchematron::from_file(&rules_path, Some(&store)) {
+                            Ok(compiled) => {
+                                let rules = compiled.rules();
+                                if !rules.unsupported().is_empty() {
+                                    eprintln!(
+                                        "warning: {}: {} of {} Schematron tests can't be \
+                                         checked by tei-rs and are skipped:",
+                                        rules_path.display(),
+                                        rules.unsupported_test_count(),
+                                        rules.test_count()
+                                    );
+                                    for entry in rules.unsupported() {
+                                        eprintln!("  {entry}");
+                                    }
+                                }
+                                for url in rules.remote_documents() {
+                                    if store.resolve(url).is_none() {
+                                        eprintln!(
+                                            "warning: {}: Schematron rules read {}; until \
+                                             then, the rules that read it report an error",
+                                            rules_path.display(),
+                                            missing_document(&store, url)
+                                        );
+                                    }
+                                }
+                                Ok(compiled)
+                            }
+                            Err(error) => Err(error.to_string()),
+                        }
+                    });
+                    match rules {
+                        Ok(rules) => match rules.check(&xml, Some(document)) {
+                            Ok(diagnostics) => {
+                                let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+                                let shown = options
+                                    .max
+                                    .map_or(diagnostics.len(), |max| diagnostics.len().min(max));
+                                for diagnostic in &diagnostics[..shown] {
+                                    let _ = write!(out, "{}:", document.display());
+                                    if let Some(position) = diagnostic.position {
+                                        let _ = write!(out, "{position}:");
+                                    }
+                                    let _ = write!(
+                                        out,
+                                        " {}: {}",
+                                        diagnostic.severity(),
+                                        diagnostic.message()
+                                    );
+                                    if !diagnostic.path.is_empty() {
+                                        let _ = write!(out, " (in {})", diagnostic.path);
+                                    }
+                                    let _ = writeln!(out);
+                                }
+                                if shown < diagnostics.len() {
+                                    let _ = writeln!(
+                                        out,
+                                        "{}: {}",
+                                        document.display(),
+                                        summary_line(&diagnostics, shown)
+                                    );
+                                }
+                                let _ = out.flush();
+                                if diagnostics.iter().any(|d| d.is_error()) {
+                                    status = status.max(1);
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("{}: {error}", document.display());
+                                status = 2;
+                            }
+                        },
+                        Err(error) => {
+                            eprintln!("{}: {}: {error}", document.display(), rules_path.display());
+                            status = 2;
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("warning: {}: {error}", document.display());
+                }
+            }
+        }
     }
     ExitCode::from(status)
 }
@@ -216,13 +389,48 @@ fn validate(options: &Options) -> ExitCode {
 /// Compiles a schema and, when Schematron checking is on, its embedded
 /// rules, warning on stderr about any tests that can't be checked and any
 /// documents they read that the store lacks.
-fn load_schema(path: &Path, schematron: bool, store: &SchemaStore) -> Result<Schema, String> {
+fn load_schema(
+    path: &Path,
+    schematron: bool,
+    store: &SchemaStore,
+    extra_schematron: &[PathBuf],
+) -> Result<Schema, String> {
     #[cfg_attr(not(feature = "schematron"), allow(unused_mut))]
     let mut schema = Schema::from_file(path).map_err(|error| error.to_string())?;
     #[cfg(feature = "schematron")]
     {
         schema.set_schematron(schematron);
         schema.set_store(store);
+        if schematron {
+            for rules_path in extra_schematron {
+                schema
+                    .add_schematron_file(rules_path)
+                    .map_err(|error| error.to_string())?;
+                let rules = schema.schematrons().last().expect("just added");
+                if !rules.unsupported().is_empty() {
+                    eprintln!(
+                        "warning: {}: {} of {} Schematron tests can't be \
+                         checked by tei-rs and are skipped:",
+                        rules_path.display(),
+                        rules.unsupported_test_count(),
+                        rules.test_count()
+                    );
+                    for entry in rules.unsupported() {
+                        eprintln!("  {entry}");
+                    }
+                }
+                for url in rules.remote_documents() {
+                    if store.resolve(url).is_none() {
+                        eprintln!(
+                            "warning: {}: Schematron rules read {}; until \
+                             then, the rules that read it report an error",
+                            rules_path.display(),
+                            missing_document(store, url)
+                        );
+                    }
+                }
+            }
+        }
         if schematron {
             let rules = schema.schematron().map_err(|error| error.to_string())?;
             if !rules.unsupported().is_empty() {
@@ -249,7 +457,7 @@ fn load_schema(path: &Path, schematron: bool, store: &SchemaStore) -> Result<Sch
         }
     }
     #[cfg(not(feature = "schematron"))]
-    let _ = (schematron, store);
+    let _ = (schematron, store, extra_schematron);
     Ok(schema)
 }
 
@@ -268,6 +476,22 @@ fn missing_document(store: &SchemaStore, url: &str) -> String {
             store.dir().display()
         )
     }
+}
+
+/// The `--max` summary line: how many diagnostics were held back, and the
+/// totals by severity.
+fn summary_line(diagnostics: &[teixml::Diagnostic], shown: usize) -> String {
+    let errors = diagnostics.iter().filter(|d| d.is_error()).count();
+    let warnings = diagnostics
+        .iter()
+        .filter(|d| !d.is_error() && !matches!(d.severity(), teixml::Severity::Info))
+        .count();
+    let info = diagnostics.len() - errors - warnings;
+    let rest = diagnostics.len() - shown;
+    format!(
+        "... and {rest} more ({} problems; {errors} errors, {warnings} warnings, {info} info)",
+        diagnostics.len()
+    )
 }
 
 fn list(store: &SchemaStore) -> ExitCode {
@@ -379,4 +603,72 @@ fn sync_command(_: &str, _: &mut SchemaStore, _: &Options) -> Result<ExitCode, S
          install with `cargo install teixml --features sync`"
     );
     Ok(ExitCode::from(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expect_patterns_match_substrings_of_the_path() {
+        let expect = [
+            ("sources/".to_owned(), PathBuf::from("tei-epidoc.rng")),
+            ("data/".to_owned(), PathBuf::from("tei-pta.rng")),
+        ];
+        let found = expect.iter().find(|(pattern, _)| {
+            Path::new("sources/roth-nttsd49.xml")
+                .to_string_lossy()
+                .contains(pattern.as_str())
+        });
+        assert_eq!(
+            found.map(|(_, schema)| schema),
+            Some(&PathBuf::from("tei-epidoc.rng"))
+        );
+        assert!(
+            expect
+                .iter()
+                .find(|(pattern, _)| {
+                    Path::new("editions/stoa0275.xml")
+                        .to_string_lossy()
+                        .contains(pattern.as_str())
+                })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn expect_option_parses_pattern_and_schema() {
+        let options =
+            parse_options(&["--expect".into(), "sources/=tei-epidoc.rng".into()]).unwrap();
+        assert_eq!(
+            options.expect,
+            vec![("sources/".to_owned(), PathBuf::from("tei-epidoc.rng"))]
+        );
+        assert!(parse_options(&["--expect".into(), "no-equals-sign".into()]).is_err());
+        assert!(parse_options(&["--expect".into(), "=tei.rng".into()]).is_err());
+        assert!(parse_options(&["--max".into(), "20".into()]).unwrap().max == Some(20));
+        assert!(parse_options(&["--max".into(), "many".into()]).is_err());
+    }
+
+    #[test]
+    fn summary_line_counts_by_severity() {
+        let schema = teixml::Schema::from_text(
+            "start = element a { element b { text } }",
+            "a.rnc",
+            teixml::relaxng::SchemaSyntax::Compact,
+        )
+        .unwrap();
+        let diagnostics = schema.validate_str("<a><c/><b>x</b><d/></a>").unwrap();
+        assert!(diagnostics.len() >= 2);
+        let line = summary_line(&diagnostics, 1);
+        let rest = diagnostics.len() - 1;
+        assert_eq!(
+            line,
+            format!(
+                "... and {rest} more ({} problems; {} errors, 0 warnings, 0 info)",
+                diagnostics.len(),
+                diagnostics.len()
+            )
+        );
+    }
 }

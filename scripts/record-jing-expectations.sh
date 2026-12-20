@@ -9,6 +9,12 @@
 #
 # Usage: JING_JAR=/path/to/jing.jar scripts/record-jing-expectations.sh
 #
+# A copy of jing.jar ships with the TEI sources, but it is old: baselines must
+# be recorded with the current jing-trang release (V20241231 as of 2026-12),
+# whose error positions can differ from the old TEI copy's:
+#   curl -fsSLO https://github.com/relaxng/jing-trang/releases/download/V20241231/jing-20241231.zip
+#   unzip jing-20241231.zip -d jing-20241231   # -> jing-20241231/bin/jing.jar
+#
 # A copy of jing.jar ships with the TEI sources:
 #   git clone --depth 1 --filter=blob:none --sparse https://github.com/TEIC/TEI
 #   git -C TEI sparse-checkout set P5/Utilities/lib   # -> TEI/P5/Utilities/lib/jing.jar

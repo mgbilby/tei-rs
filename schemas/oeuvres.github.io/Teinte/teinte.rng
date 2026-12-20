@@ -358,6 +358,8 @@
             <value>notes</value>
             <a:documentation>Un poème</a:documentation>
             <value>poem</value>
+            <a:documentation>Partie contenant généralement des chapitre</a:documentation>
+            <value>part</value>
             <a:documentation>Postface, paratexte, généralement en &lt;back></a:documentation>
             <value>postface</value>
             <a:documentation>Préface, paratexte, généralement en &lt;front></a:documentation>
@@ -709,14 +711,15 @@
             <ref name="date"/>
             <ref name="emph"/>
             <ref name="foreign"/>
+            <ref name="formula"/>
             <ref name="hi"/>
+            <ref name="indexable"/>
             <ref name="lb"/>
             <ref name="listPerson"/>
             <ref name="note"/>
             <ref name="num"/>
             <ref name="pb"/>
             <ref name="ref"/>
-            <ref name="indexable"/>
           </choice>
         </oneOrMore>
       </element>
@@ -2258,6 +2261,7 @@
           <ref name="note"/>
           <ref name="point"/>
           <ref name="ref"/>
+          <ref name="rs"/>
           <ref name="surname"/>
         </choice>
       </zeroOrMore>
@@ -2449,6 +2453,7 @@
             </element>
             <ref name="author"/>
             <ref name="emph"/>
+            <ref name="term"/>
             <ref name="note"/>
             <ref name="num"/>
             <ref name="point"/>
@@ -2651,12 +2656,9 @@
         <ref name="index-atts"/>
         <ref name="xml-atts"/>
         <ref name="rendering.char"/>
-        <attribute name="type">
-          <choice>
-            <a:documentation>Événement</a:documentation>
-            <value>event</value>
-          </choice>
-        </attribute>
+        <optional>
+          <attribute name="type"/>
+        </optional>
         <zeroOrMore>
           <choice>
             <text/>
@@ -2708,6 +2710,9 @@
         <ref name="index-atts"/>
         <ref name="xml-atts"/>
         <ref name="rendering.char"/>
+        <optional>
+          <attribute name="type"/>
+        </optional>
         <zeroOrMore>
           <choice>
             <text/>
@@ -3112,6 +3117,7 @@ Zero width non joiner: x‌x‌x‌x‌x‌x‌x‌x‌x‌x
               <ref name="quote-c"/>
               XSD cos -->
               <ref name="anchor"/>
+              <ref name="bibl"/>
               <ref name="quote-c"/>
               <ref name="function"/>
               <ref name="gap"/>

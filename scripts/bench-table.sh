@@ -2,7 +2,7 @@
 # Times the tei-rs command-line tool against the reference validators with
 # hyperfine on one representative sample per project, prints the two results
 # tables as Markdown, and writes them, with the figures quoted around them,
-# into BENCHMARKS.md and README.md (scripts/bench-docs.py; review the change
+# into BENCHMARKS.md (scripts/bench-docs.py; review the change
 # with `git diff` before committing). The tables are: RELAX NG only (tei-rs
 # --no-schematron against Jing), then RELAX NG plus the schemas' embedded
 # Schematron rules (tei-rs against Jing followed by the rules compiled to XSLT
@@ -76,6 +76,7 @@ rows=(
   "Genji monogatari (nakamura196)|Kuronet transcription of *Kiritsubo*|$ta|$b/genji/kuronet_3a83785106e8af47fd5c465a5b3d2192.xml"
   "Geste|*Floovant* (Guessard, 1858)|$ta|$b/geste/ed_FloovG.xml"
   "Handrit.is|AM 377 fol.|$ta|$b/handrit/AM02-0377-en.xml"
+  "Homer Multitext|Venetus A, Iliad 1 transcription|$ta|tests/tei/docs/hmt/VenetusA-Iliad-01.xml"
   "I.Sicily|ISic000001|$ta|tests/tei/docs/isicily/ISic000001.xml"
   "Inscriptions of Israel/Palestine|jord0001|$ta|$b/iip/jord0001.xml"
   "IOSPE|Introduction to the Byzantine inscriptions|$ta|$b/iospe/introductions_byzantine.xml"
@@ -86,6 +87,7 @@ rows=(
   "papyri.info|10 DDbDP/DCLP documents|$pi|$(echo $b/papyri/DDbDP/*.xml $b/papyri/DCLP/*.xml)"
   "papyri.info|one DDbDP document|$pi|$b/papyri/DDbDP/0_1.xml"
   "ParlaMint|UK Commons, 2017-09-07 (annotated)|$ta|$b/parlamint/ParlaMint-GB_2017-09-07-commons.ana.xml"
+  "Patristic Text Archive|De fide et lege naturae|$ta|tests/tei/docs/patristic/pta0001.pta001.pta-grc1.xml"
   "Patrologia Latina|Hilary of Poitiers, *Vita operaque*|$ta|$b/patrologia-latina/stoa0149b.stoa001.opp-lat2.xml"
   "Perseus|Caesar, *De bello Gallico*|$ta|$b/perseus/phi0448.phi001.perseus-lat2.xml"
   "Persian Digital Library|ʿUrfī, *Dīvān*|$ta|$b/pdl/orfi.divan.pdl.xml"
@@ -257,5 +259,5 @@ fi
 if [[ $runs == 1 ]]; then timed="1 run"; else timed="$runs runs"; fi
 info="Commit $commit, $(date +%Y-%m-%d): hyperfine $(hyperfine --version | cut -d' ' -f2), $timed after 1 warm-up run, on $machine."
 python3 scripts/bench-docs.py --info "$info" "${documents[@]}"
-echo "updated BENCHMARKS.md and README.md: review with 'git --no-pager diff --stat' (or 'git diff', q to leave), then commit" >&2
+echo "updated BENCHMARKS.md: review with 'git --no-pager diff --stat' (or 'git diff', q to leave), then commit" >&2
 

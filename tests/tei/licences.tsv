@@ -56,3 +56,7 @@ Text Creation Partnership	CC0-1.0	public
 Tolstoy Digital	CC-BY-SA-4.0	public	stated in Russian in each TEI header
 U.S. Epigraphy	NONE	fetch-only	no licence stated
 VICAV	CC-BY-NC-SA-3.0	fetch-only	NC (per the TEI headers)
+Patristic Text Archive	CC BY-SA 4.0	public	licence element in the file header
+Patristic Text Archive (manuscripts)	CC BY 4.0	public	licence element in the file header
+docs/hmt/VenetusA-Scholia-01.xml	no licence stated	fetch-only	all rights reserved by default; nothing in the file
+docs/hmt/VenetusA-Iliad-01.xml	CC BY-NC-SA 2.0	fetch-only	non-commercial licence stated in the file header

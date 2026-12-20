@@ -200,7 +200,7 @@ fn supports_the_rules_of_the_bundled_schemas() {
             18,
             0,
         ),
-        ("schemas/papyri.info/schemas/papyri.info.rng", 79, 0),
+        ("schemas/papyri.info/schemas/papyri.info.rng", 80, 0),
         // Their rules read documents with doc() and document().
         (
             "schemas/raw.githubusercontent.com/srophe/Gaddel/refs/heads/main/documentation/schemas/out/syriacaPersons.compiled.rng",

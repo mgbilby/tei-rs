@@ -253,6 +253,65 @@ impl Schematron {
         Ok(schematron)
     }
 
+    /// Compiles a standalone ISO Schematron schema (a `.sch` document), as
+    /// projects that keep their rules beside a stock RELAX NG schema do (the
+    /// Patristic Text Archive's `tei-pta.sch`, First1K's `scholia-rules.sch`).
+    ///
+    /// The rules are read from the document itself rather than out of a
+    /// RELAX NG grammar. `resolve` reads an included schema, as for
+    /// `from_relaxng`. `sch:include` of rule or pattern fragments is not
+    /// supported: an included file's own patterns are read when it is
+    /// passed here directly. Every pattern is checked; `phase` selection
+    /// is not applied (as with embedded rules).
+    pub(crate) fn from_sch(source: &SchemaSource, resolve: &Resolve) -> Result<Self, String> {
+        let uri = source.base_uri();
+        let text = source.text();
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        if crate::limits::xml_nesting_exceeds(text, crate::limits::MAX_SCHEMA_DEPTH) {
+            return Err(format!("{uri}: elements nested too deeply"));
+        }
+        let doc = roxmltree::Document::parse_with_options(text, options)
+            .map_err(|error| format!("{uri}: {error}"))?;
+        let root = doc.root_element();
+        let name = root.tag_name();
+        if !(is_schematron(name.namespace()) && name.name() == "schema") {
+            return Err(format!(
+                "{uri}: not a Schematron schema: the root element is `{}`, \
+                 not `schema` in the Schematron namespace",
+                name.name()
+            ));
+        }
+        match root.attribute("queryBinding") {
+            // The XPath evaluator implements the xslt2 binding; XPath 1.0
+            // expressions are a subset of it, so the ISO default (xslt)
+            // and an explicit xslt2 are both accepted. Anything else is
+            // refused, never guessed at.
+            None | Some("xslt") | Some("xslt2") => {}
+            Some(other) => {
+                return Err(format!(
+                    "{uri}: queryBinding \"{other}\" is not supported; \
+                     this crate implements the xslt2 binding"
+                ))
+            }
+        }
+        let mut collected = Collected::default();
+        collect_node(doc.root(), uri, resolve, &mut collected, 0)?;
+        let mut schematron = compile(collected);
+        let base_uri = source.base_uri();
+        schematron.schema_dir = (!base_uri.is_empty() && !base_uri.contains("://"))
+            .then(|| {
+                std::path::absolute(base_uri)
+                    .ok()?
+                    .parent()
+                    .map(Path::to_owned)
+            })
+            .flatten();
+        Ok(schematron)
+    }
+
     /// Whether the schema embeds no Schematron rules at all.
     pub fn is_empty(&self) -> bool {
         self.test_count == 0

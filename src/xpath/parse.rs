@@ -1096,15 +1096,21 @@ impl<'c> Parser<'c> {
         // Regular expressions given as literals are compiled once, here. An
         // invalid one stays a literal, and is an error when evaluated, as in
         // XPath; one this crate can't translate is unsupported.
+        // A one-argument tokenize() has no pattern to precompile: only the
+        // flags argument may be absent (read as no flags); a missing or
+        // non-literal pattern is checked at evaluation.
         if let Some((pattern, flags)) = function.regex_arguments() {
-            let literal = |expr: Option<&Expr>| match expr {
-                Some(Expr::Literal(Atomic::Str(text))) => Some(text.clone()),
-                None => Some(String::new()),
-                _ => None,
-            };
-            if let (Some(regex), Some(flag_text)) =
-                (literal(args.get(pattern)), literal(args.get(flags)))
-            {
+            if let (Some(regex), Some(flag_text)) = (
+                match args.get(pattern) {
+                    Some(Expr::Literal(Atomic::Str(text))) => Some(text.clone()),
+                    _ => None,
+                },
+                match args.get(flags) {
+                    Some(Expr::Literal(Atomic::Str(text))) => Some(text.clone()),
+                    None => Some(String::new()),
+                    _ => None,
+                },
+            ) {
                 match CompiledRegex::new(&regex, &flag_text) {
                     Ok(compiled) => {
                         args[pattern] = Expr::Call(

@@ -92,6 +92,10 @@ pub struct Schema {
     registry: DatatypeRegistry,
     #[cfg(feature = "schematron")]
     schematron: EmbeddedSchematron,
+    /// Standalone Schematron schemas added with `add_schematron_file`,
+    /// in the order they were added.
+    #[cfg(feature = "schematron")]
+    schematrons: Vec<schematron::Schematron>,
 }
 
 /// The schema's own text, from which its Schematron rules are compiled when
@@ -160,6 +164,8 @@ impl Schema {
                 compiled: std::sync::OnceLock::new(),
                 access: xpath::Access::default(),
             },
+            #[cfg(feature = "schematron")]
+            schematrons: Vec::new(),
         })
     }
 
@@ -282,6 +288,87 @@ impl Schema {
         compiled
             .as_ref()
             .map_err(|error| Error::Schema(format!("Schematron rules: {error}")))
+    }
+
+
+    /// Adds a standalone ISO Schematron schema (a `.sch` document), checked
+    /// alongside the RELAX NG schema and its embedded rules. Repeatable:
+    /// every schema added is checked, after the embedded rules. The rules
+    /// are compiled immediately; `set_store` should be called first if the
+    /// rules read `http(s)` documents from a schema store. The `.sch` file's
+    /// own directory is what its rules may read files from, like the
+    /// schema's directory for embedded rules.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut schema = teixml::Schema::from_file("tei-epidoc.rng")?;
+    /// schema.add_schematron_file("schemas/epidoc-extra.sch")?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "schematron")]
+    pub fn add_schematron_file(&mut self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        self.add_schematron_text(&text, &path.to_string_lossy())
+    }
+
+    /// Like [`add_schematron_file`](Self::add_schematron_file), for schema
+    /// text whose base URI is `base_uri`. Fails if the text is not an ISO
+    /// Schematron schema or declares an unsupported `queryBinding`.
+    ///
+    /// ```
+    /// use teixml::{relaxng::SchemaSyntax, Schema};
+    ///
+    /// let rng = r#"<element name="text" xmlns="http://relaxng.org/ns/structure/1.0">
+    ///   <optional><attribute name="type"/></optional><text/>
+    /// </element>"#;
+    /// let sch = r#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">
+    ///   <pattern>
+    ///     <rule context="text">
+    ///       <assert test="@type = ('poem', 'prose')"
+    ///         >unknown type <value-of select="@type"/></assert>
+    ///     </rule>
+    ///   </pattern>
+    /// </schema>"#;
+    /// let mut schema = Schema::from_text(rng, "text.rng", SchemaSyntax::Xml)?;
+    /// schema.add_schematron_text(sch, "rules.sch")?;
+    ///
+    /// assert!(schema.validate_str(r#"<text type="poem">x</text>"#)?.is_empty());
+    /// let diagnostics = schema.validate_str(r#"<text type="novel">x</text>"#)?;
+    /// assert_eq!(diagnostics.len(), 1);
+    /// assert_eq!(
+    ///     diagnostics[0].message().to_string(),
+    ///     "Schematron assert failed: unknown type novel"
+    /// );
+    /// // An unsupported query binding is refused, never guessed at.
+    /// assert!(schema
+    ///     .add_schematron_text(&sch.replace("xslt2", "xslt3"), "xslt3.sch")
+    ///     .is_err());
+    /// # Ok::<(), teixml::Error>(())
+    /// ```
+    #[cfg(feature = "schematron")]
+    pub fn add_schematron_text(&mut self, text: &str, base_uri: &str) -> Result<(), Error> {
+        let source = SchemaSource::new(text, base_uri, SchemaSyntax::Xml);
+        let compiled = on_large_stack(|| schematron::Schematron::from_sch(&source, &|href, base| {
+            FileResolver
+                .resolve(href, base)
+                .map_err(|error| error.to_string())
+        }))
+        .map_err(|error| Error::Schema(format!("{base_uri}: {error}")))?;
+        self.schematrons.push(compiled);
+        Ok(())
+    }
+
+    /// The standalone Schematron schemas added with
+    /// [`add_schematron_file`](Self::add_schematron_file), in the order
+    /// they were added.
+    #[cfg(feature = "schematron")]
+    pub fn schematrons(&self) -> impl Iterator<Item = &schematron::Schematron> + '_ {
+        self.schematrons.iter()
     }
 
     /// Validates an XML document given as text. Returns every problem found,
@@ -461,17 +548,134 @@ impl Schema {
         if !self.schematron.enabled {
             return Ok(diagnostics);
         }
-        let rules = self.schematron()?;
+        if let Ok(rules) = self.schematron() {
+            self.append_messages(rules, doc, xml, lines, path, &mut diagnostics);
+        }
+        for rules in &self.schematrons {
+            self.append_messages(rules, doc, xml, lines, path, &mut diagnostics);
+        }
+        Ok(diagnostics)
+    }
+
+    /// The Schematron messages of one compiled rule set, as diagnostics.
+    #[cfg(feature = "schematron")]
+    fn append_messages<'x>(
+        &self,
+        rules: &schematron::Schematron,
+        doc: &roxmltree::Document<'_>,
+        xml: &'x str,
+        lines: &std::cell::OnceCell<document::LineIndex<'x>>,
+        path: Option<&Path>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
         if rules.is_empty() {
-            return Ok(diagnostics);
+            return;
         }
         for (node, message) in rules.check(doc, path, &self.schematron.access) {
             let lines = lines.get_or_init(|| document::LineIndex::new(xml));
             diagnostics.push(Diagnostic::schematron(lines, node, message));
         }
-        Ok(diagnostics)
     }
 }
+
+/// A standalone ISO Schematron schema (a `.sch` document), compiled once
+/// and checked against many documents — for the rules a document declares
+/// in a `<?xml-model?>` processing instruction with the Schematron
+/// `schematypens`, resolved with
+/// [`store::schematron_for_document`](store::schematron_for_document).
+/// For rules to check alongside one schema for all documents, add them to
+/// a [`Schema`] with [`add_schematron_file`](Schema::add_schematron_file)
+/// instead. RELAX NG is not checked here.
+///
+/// ```
+/// use teixml::StandaloneSchematron;
+///
+/// let sch = r#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">
+///   <pattern>
+///     <rule context="item">
+///       <assert test="@type = ('poem', 'prose') or not(@type)"
+///         >unknown type <value-of select="@type"/></assert>
+///     </rule>
+///   </pattern>
+/// </schema>"#;
+/// let rules = StandaloneSchematron::from_text(sch, "rules.sch", None)?;
+///
+/// assert!(rules.check(r#"<list><item type="poem">x</item></list>"#, None)?.is_empty());
+/// let diagnostics = rules.check(r#"<list><item type="novel">x</item></list>"#, None)?;
+/// assert_eq!(
+///     diagnostics[0].message().to_string(),
+///     "Schematron assert failed: unknown type novel"
+/// );
+/// # Ok::<(), teixml::Error>(())
+/// ```
+#[cfg(feature = "schematron")]
+pub struct StandaloneSchematron {
+    rules: schematron::Schematron,
+    access: xpath::Access,
+}
+
+#[cfg(feature = "schematron")]
+impl StandaloneSchematron {
+    /// Reads and compiles a standalone Schematron schema file. `store`,
+    /// when given, is where rules that read `http(s)` documents find them.
+    pub fn from_file(path: impl AsRef<Path>, store: Option<&SchemaStore>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::from_text(&text, &path.to_string_lossy(), store)
+    }
+
+    /// Like [`from_file`](Self::from_file), for schema text whose base URI
+    /// is `base_uri`. Fails if the text is not an ISO Schematron schema or
+    /// declares an unsupported `queryBinding`.
+    pub fn from_text(text: &str, base_uri: &str, store: Option<&SchemaStore>) -> Result<Self, Error> {
+        let source = SchemaSource::new(text, base_uri, SchemaSyntax::Xml);
+        let rules = on_large_stack(|| schematron::Schematron::from_sch(&source, &|href, base| {
+            FileResolver
+                .resolve(href, base)
+                .map_err(|error| error.to_string())
+        }))
+        .map_err(|error| Error::Schema(format!("{base_uri}: {error}")))?;
+        let mut access = xpath::Access::default();
+        if let Some(store) = store {
+            access.store = Some(store.clone());
+        }
+        Ok(Self { rules, access })
+    }
+
+    /// The compiled rules: how many tests there are and which are
+    /// [unsupported](schematron::Schematron::unsupported) and skipped.
+    pub fn rules(&self) -> &schematron::Schematron {
+        &self.rules
+    }
+
+    /// Checks an XML document, read from `path` if it was, and returns
+    /// every Schematron message, or an error when the document is not
+    /// well-formed XML.
+    pub fn check(&self, xml: &str, path: Option<&Path>) -> Result<Vec<Diagnostic>, Error> {
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        if limits::xml_nesting_exceeds(xml, MAX_DOCUMENT_DEPTH) {
+            return Err(Error::Xml(format!(
+                "elements nested more than {MAX_DOCUMENT_DEPTH} levels deep"
+            )));
+        }
+        let doc = roxmltree::Document::parse_with_options(xml, options)
+            .map_err(|error| Error::Xml(error.to_string()))?;
+        let lines = document::LineIndex::new(xml);
+        Ok(self
+            .rules
+            .check(&doc, path, &self.access)
+            .into_iter()
+            .map(|(node, message)| Diagnostic::schematron(&lines, node, message))
+            .collect())
+    }
+}
+
 
 /// One validation problem in a document.
 ///
